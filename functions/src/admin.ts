@@ -184,3 +184,87 @@ export async function adminOverview(db: Firestore, caller: AdminCaller) {
     openAbuseReports: openReports.data().count,
   };
 }
+
+const QUEUES = {
+  bloodRequests: 'review_requests',
+  donors: 'review_requests',
+  abuseReports: 'moderate_users',
+  directory: 'manage_directory',
+  auditLogs: 'manage_admins',
+  adminRoles: 'manage_admins',
+} as const satisfies Record<string, Permission>;
+export type QueueName = keyof typeof QUEUES;
+
+const ms = (v: unknown) => (v instanceof Timestamp ? v.toMillis() : null);
+
+/**
+ * Read-only moderation queues for the admin dashboard. Each queue needs its
+ * own permission, returns only the fields moderation needs (never names with
+ * phone numbers, never locations) and every read is audit-logged.
+ */
+export async function adminQueue(db: Firestore, caller: AdminCaller, queue: unknown, limit = 50) {
+  if (typeof queue !== 'string' || !(queue in QUEUES)) throw new ApiError('invalid-argument', 'unknown queue');
+  const name = queue as QueueName;
+  requirePermission(caller, QUEUES[name]);
+  const n = Math.max(1, Math.min(Number(limit) || 50, 100));
+  let items: Record<string, unknown>[];
+  switch (name) {
+    case 'bloodRequests': {
+      const snap = await db.collection('bloodRequests').where('status', '==', 'pending_verification').limit(n).get();
+      items = snap.docs.map((d) => ({
+        id: d.id, bloodGroup: d.get('bloodGroup'), area: d.get('area'), urgency: d.get('urgency'),
+        facilityName: d.get('facilityName') ?? null, status: d.get('status'), createdAt: ms(d.get('createdAt')),
+      }));
+      break;
+    }
+    case 'donors': {
+      const snap = await db.collection('bloodDonors').where('verificationStatus', '==', 'pending').limit(n).get();
+      items = snap.docs.map((d) => ({
+        donorUid: d.id, bloodGroup: d.get('bloodGroup'), area: d.get('area'),
+        verificationStatus: d.get('verificationStatus'), updatedAt: ms(d.get('updatedAt')),
+      }));
+      break;
+    }
+    case 'abuseReports': {
+      const snap = await db.collection('abuseReports').where('status', '==', 'open').limit(n).get();
+      items = snap.docs.map((d) => ({
+        id: d.id, targetType: d.get('targetType'), targetId: d.get('targetId'), reason: d.get('reason'),
+        details: d.get('details') ?? null, createdAt: ms(d.get('createdAt')),
+      }));
+      break;
+    }
+    case 'directory': {
+      const [services, facilities] = await Promise.all([
+        db.collection('emergencyServices').limit(n).get(),
+        db.collection('medicalFacilities').limit(n).get(),
+      ]);
+      items = [
+        ...services.docs.map((d) => ({
+          kind: 'service', id: d.id, name: d.get('name'), phone: d.get('phone'), category: d.get('category'),
+          verificationStatus: d.get('verificationStatus'), source: d.get('sourceNote') ?? null, lastVerifiedAt: ms(d.get('lastVerifiedAt')),
+        })),
+        ...facilities.docs.map((d) => ({
+          kind: 'facility', id: d.id, name: d.get('name'), phone: d.get('phone') ?? null, facilityType: d.get('facilityType'),
+          area: d.get('area') ?? null, address: d.get('address'),
+          verificationStatus: d.get('verificationStatus'), source: d.get('sourceNote') ?? null, lastVerifiedAt: ms(d.get('lastVerifiedAt')),
+        })),
+      ];
+      break;
+    }
+    case 'auditLogs': {
+      const snap = await db.collection('auditLogs').orderBy('createdAt', 'desc').limit(n).get();
+      items = snap.docs.map((d) => ({
+        id: d.id, action: d.get('action'), actorUid: d.get('actorUid'), targetPath: d.get('targetPath') ?? null,
+        createdAt: ms(d.get('createdAt')),
+      }));
+      break;
+    }
+    case 'adminRoles': {
+      const snap = await db.collection('adminRoles').where('active', '==', true).limit(n).get();
+      items = snap.docs.map((d) => ({ uid: d.id, permissions: d.get('permissions') ?? [], updatedAt: ms(d.get('updatedAt')) }));
+      break;
+    }
+  }
+  await audit(db, { action: `admin.queue.${name}`, actorUid: caller.uid, details: { count: items.length } });
+  return { items };
+}

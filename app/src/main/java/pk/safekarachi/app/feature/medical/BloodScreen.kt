@@ -1,9 +1,11 @@
 package pk.safekarachi.app.feature.medical
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -134,8 +137,9 @@ class BloodViewModel @Inject constructor(
             blood.requestContact(match.matchToken, requestId)
         }
 
-    fun report(request: BloodRequest) =
-        act("Thank you. The request was reported for review.") { blood.report("bloodRequest", request.id, "suspicious", null) }
+    /** targetType and reason values must match the abuseReports rules. */
+    fun report(request: BloodRequest, reason: String) =
+        act("Thank you. The request was reported for review.") { blood.report("blood_request", request.id, reason, null) }
 }
 
 private fun Urgency.label() = when (this) {
@@ -180,6 +184,7 @@ fun BloodScreen(onBack: () -> Unit, viewModel: BloodViewModel = hiltViewModel())
     var rUrgency by rememberSaveable { mutableStateOf(Urgency.URGENT) }
     var rFacility by rememberSaveable { mutableStateOf("") }
     var chosenRequest by rememberSaveable { mutableStateOf<String?>(null) }
+    var reporting by remember { mutableStateOf<BloodRequest?>(null) }
 
     LaunchedEffect(donor) {
         (donor as? UiState.Success)?.data?.let { d ->
@@ -257,9 +262,33 @@ fun BloodScreen(onBack: () -> Unit, viewModel: BloodViewModel = hiltViewModel())
                 list.forEach { r ->
                     Text("${r.bloodGroup.label} needed · ${r.area}", style = MaterialTheme.typography.titleSmall)
                     Text("${r.urgency.label()} · ${r.facilityName ?: "Facility not given"} · ${r.createdAt.display()}", style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = { viewModel.report(r) }) { Text("Report") }
+                    TextButton(onClick = { reporting = r }) { Text("Report") }
                 }
             }
         }
     }
+
+    reporting?.let { r ->
+        AlertDialog(
+            onDismissRequest = { reporting = null },
+            title = { Text("Why are you reporting this?") },
+            text = {
+                Column {
+                    reportReasons.forEach { (wire, label) ->
+                        TextButton(onClick = { viewModel.report(r, wire); reporting = null }) { Text(label) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { reporting = null }) { Text("Cancel") } },
+        )
+    }
 }
+
+private val reportReasons = listOf(
+    "fraud" to "Asking for money or looks like a scam",
+    "spam" to "Spam or duplicate",
+    "wrong_information" to "Wrong or misleading information",
+    "harassment" to "Harassment",
+    "other" to "Something else",
+)
