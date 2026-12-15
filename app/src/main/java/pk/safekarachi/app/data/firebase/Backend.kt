@@ -21,7 +21,6 @@ class Backend @Inject constructor(private val functions: FirebaseFunctions) {
         val base = BuildConfig.SERVER_URL.trimEnd('/')
         val useServer = base.startsWith("https://") && !(BuildConfig.DEBUG && BuildConfig.USE_EMULATORS)
         val ref = if (useServer) functions.getHttpsCallableFromUrl(URL("$base/api/$name")) else functions.getHttpsCallable(name)
-        ref.setTimeout(timeoutSeconds, TimeUnit.SECONDS)
-        return ref
+        return ref.withTimeout(timeoutSeconds, TimeUnit.SECONDS)
     }
 }

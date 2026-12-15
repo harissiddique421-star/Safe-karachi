@@ -145,11 +145,11 @@ fun IncidentStatusScreen(incidentId: String, onClosed: () -> Unit, viewModel: In
                 }
                 if (active && sharing?.id == incident.incidentId) {
                     StatusChip("Sharing your location now", StatusTone.Info)
-                    SecondaryButton("Stop sharing location") { LocationSharingService.stop(context) }
+                    SecondaryButton("Stop sharing location", onClick = { LocationSharingService.stop(context) })
                 }
             }
             message?.let { NoticeCard(it, StatusTone.Danger) }
-            if (active) DangerButton("I'm safe — end alert") { confirmResolve = true }
+            if (active) DangerButton("I'm safe — end alert", onClick = { confirmResolve = true })
             else PrimaryButton("Done", onClosed)
         }
     }
