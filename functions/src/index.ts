@@ -10,7 +10,7 @@ import { ApiError, type CreateSosInput, createSosIncident, fanOutToRecipient, on
 import { purgeExpiredIncidents, sweepJourneys } from './journeys.js';
 import { deleteUserData, exportUserData } from './account.js';
 import { requestDonorContact, respondDonorContact, searchDonors } from './donors.js';
-import { adminAction, adminListIncidents, adminListUsers, adminOverview } from './admin.js';
+import { adminAction, adminListIncidents, adminListUsers, adminOverview, adminQueue } from './admin.js';
 
 initializeApp();
 const db = getFirestore();
@@ -115,3 +115,6 @@ export const adminUsers = onCall(callableOptions, (req) =>
 
 export const adminStats = onCall(callableOptions, (req) =>
   handle(() => adminOverview(db, adminCaller(req))));
+
+export const adminQueues = onCall(callableOptions, (req) =>
+  handle(() => adminQueue(db, adminCaller(req), req.data?.queue, Number(req.data?.limit ?? 50))));

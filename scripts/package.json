@@ -1,0 +1,6 @@
+{
+  "name": "safe-karachi-scripts",
+  "private": true,
+  "type": "module",
+  "dependencies": { "firebase-admin": "^14.6.0" }
+}

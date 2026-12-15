@@ -76,14 +76,18 @@ class FirestoreFamilyRepository @Inject constructor(
 
     override suspend fun redeemInvite(code: String, myDisplayName: String): Outcome<ProtectedPerson> {
         val uid = auth.currentUser?.uid ?: return Outcome.Failure(AppError.NotSignedIn)
+        val invite = when (val read = outcome { db.document("invites/$code").get().await() }) {
+            is Outcome.Failure -> return read
+            is Outcome.Success -> read.value
+        }
+        fun invalid(message: String) = Outcome.Failure(AppError.Validation(message))
+        if (!invite.exists()) return invalid("This invite code was not found.")
+        if (invite.getString("status") != "open") return invalid("This invite has already been used or revoked.")
+        val expires = invite.getTimestamp("expiresAt").toInstant()
+        if (expires == null || expires.isBefore(Instant.now())) return invalid("This invite has expired. Ask for a new one.")
+        val ownerUid = invite.getString("ownerUid") ?: return invalid("Invalid invite.")
+        if (ownerUid == uid) return invalid("You cannot accept your own invite.")
         return outcome {
-            val invite = db.document("invites/$code").get().await()
-            if (!invite.exists()) throw InviteException("This invite code was not found.")
-            if (invite.getString("status") != "open") throw InviteException("This invite has already been used or revoked.")
-            val expires = invite.getTimestamp("expiresAt").toInstant()
-            if (expires == null || expires.isBefore(Instant.now())) throw InviteException("This invite has expired. Ask for a new one.")
-            val ownerUid = invite.getString("ownerUid") ?: throw InviteException("Invalid invite.")
-            if (ownerUid == uid) throw InviteException("You cannot accept your own invite.")
             db.runBatch { b ->
                 b.set(db.document("users/$ownerUid/trustedContacts/$uid"), mapOf(
                     "contactUserId" to uid,
@@ -102,15 +106,8 @@ class FirestoreFamilyRepository @Inject constructor(
             }.await()
             ProtectedPerson(ownerUid, invite.getString("ownerDisplayName") ?: "Trusted person",
                 Relationship.fromWire(invite.getString("relationship")))
-        }.let { result ->
-            if (result is Outcome.Failure && result.error is AppError.Unexpected && lastInviteError != null) {
-                Outcome.Failure(AppError.Validation(lastInviteError!!)).also { lastInviteError = null }
-            } else result
         }
     }
-
-    private var lastInviteError: String? = null
-    private inner class InviteException(message: String) : Exception(message) { init { lastInviteError = message } }
 
     override suspend fun removeContact(contactUid: String): Outcome<Unit> = outcome {
         db.document("users/${me()}/trustedContacts/$contactUid").delete().await(); Unit

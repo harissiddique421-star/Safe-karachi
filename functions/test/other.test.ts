@@ -5,7 +5,7 @@ import type { Auth } from 'firebase-admin/auth';
 import { sweepJourneys, purgeExpiredIncidents } from '../src/journeys.js';
 import { deleteUserData, exportUserData } from '../src/account.js';
 import { searchDonors, requestDonorContact, respondDonorContact } from '../src/donors.js';
-import { adminAction, adminListIncidents } from '../src/admin.js';
+import { adminAction, adminListIncidents, adminQueue } from '../src/admin.js';
 import { createSosIncident } from '../src/sos.js';
 import { CONTACT, CONTACT_2, OWNER, ago, clearDb, db, messenger, outboxCount, seedUsers, uuid } from './helpers.js';
 
@@ -142,5 +142,25 @@ describe('admin', () => {
     assert.equal(list.length, 1);
     assert.ok(!JSON.stringify(list).includes('24.86'));
     assert.equal((await db.collection('auditLogs').where('action', '==', 'admin.listIncidents').get()).size, 1);
+  });
+
+  test('moderation queues need their own permission and never expose the requester', async () => {
+    await db.doc('bloodRequests/r1').set({ requesterUid: OWNER, bloodGroup: 'O+', area: 'Saddar', urgency: 'urgent',
+      facilityName: null, status: 'pending_verification', createdAt: ago(5), updatedAt: ago(5) });
+    await db.doc('bloodRequests/r2').set({ requesterUid: OWNER, bloodGroup: 'A+', area: 'Saddar', urgency: 'urgent',
+      facilityName: null, status: 'approved', createdAt: ago(5), updatedAt: ago(5) });
+    await assert.rejects(adminQueue(db, directoryAdmin, 'bloodRequests'), /Requires review_requests/);
+    await assert.rejects(adminQueue(db, directoryAdmin, 'everything'), /unknown queue/);
+    const reviewer = { uid: 'rev', claims: { admin: true, permissions: ['review_requests'] } };
+    const { items } = await adminQueue(db, reviewer, 'bloodRequests');
+    assert.deepEqual(items.map((i) => i.id), ['r1']);
+    assert.ok(!JSON.stringify(items).includes(OWNER));
+    assert.equal((await db.collection('auditLogs').where('action', '==', 'admin.queue.bloodRequests').get()).size, 1);
+  });
+
+  test('admins cannot change their own role or status', async () => {
+    const boss = { uid: 'boss', claims: { admin: true, permissions: ['manage_admins', 'moderate_users'] } };
+    await assert.rejects(adminAction(db, fakeAuth, boss, { action: 'setAdminRole', uid: 'boss', permissions: ['manage_admins'] }), /own role/);
+    await assert.rejects(adminAction(db, fakeAuth, boss, { action: 'setUserStatus', uid: 'boss', status: 'active' }), /own status/);
   });
 });
