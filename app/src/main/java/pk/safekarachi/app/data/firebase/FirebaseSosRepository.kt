@@ -55,7 +55,8 @@ class FirebaseSosRepository @Inject constructor(
             )
         }
         return try {
-            val result = functions.getHttpsCallable("createSos") { timeout = 30; }
+            val result = functions.getHttpsCallable("createSos")
+                .withTimeout(30, TimeUnit.SECONDS)
                 .call(payload).await()
             @Suppress("UNCHECKED_CAST")
             val data = result.data as? Map<String, Any?> ?: return SosSubmitResult.Rejected("empty_response")
