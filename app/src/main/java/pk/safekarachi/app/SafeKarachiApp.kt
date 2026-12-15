@@ -5,8 +5,6 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import dagger.hilt.android.HiltAndroidApp
 import pk.safekarachi.app.core.notifications.Channels
@@ -26,11 +24,9 @@ class SafeKarachiApp : Application(), Configuration.Provider {
         if (!BuildConfig.FIREBASE_CONFIGURED) return
         FirebaseApp.initializeApp(this)
         // App Check: Play Integrity in release; debug provider for development
-        // builds (register the printed debug token in the Firebase console).
-        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-            if (BuildConfig.DEBUG) DebugAppCheckProviderFactory.getInstance()
-            else PlayIntegrityAppCheckProviderFactory.getInstance(),
-        )
+        // builds. Each comes from its build type's source set (src/debug, src/release)
+        // because the debug provider library is only on the debug classpath.
+        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(appCheckProviderFactory())
         // No crash reports from debug builds; never attach user identifiers.
         FirebaseCrashlytics.getInstance().isCrashlyticsCollectionEnabled = !BuildConfig.DEBUG
     }
