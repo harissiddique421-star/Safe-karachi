@@ -157,4 +157,10 @@ describe('admin', () => {
     assert.ok(!JSON.stringify(items).includes(OWNER));
     assert.equal((await db.collection('auditLogs').where('action', '==', 'admin.queue.bloodRequests').get()).size, 1);
   });
+
+  test('admins cannot change their own role or status', async () => {
+    const boss = { uid: 'boss', claims: { admin: true, permissions: ['manage_admins', 'moderate_users'] } };
+    await assert.rejects(adminAction(db, fakeAuth, boss, { action: 'setAdminRole', uid: 'boss', permissions: ['manage_admins'] }), /own role/);
+    await assert.rejects(adminAction(db, fakeAuth, boss, { action: 'setUserStatus', uid: 'boss', status: 'active' }), /own status/);
+  });
 });
