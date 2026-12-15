@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SAFE KARACHI</string>
+    <string name="tagline">One Tap. Someone Knows. Help Starts.</string>
+    <string name="channel_sos_name">Emergency alerts</string>
+    <string name="channel_sos_description">SOS alerts from people who added you as a trusted contact</string>
+    <string name="channel_updates_name">Emergency updates</string>
+    <string name="channel_updates_description">Responses and resolution of alerts you are part of</string>
+    <string name="channel_journey_name">Journey check-ins</string>
+    <string name="channel_journey_description">Reminders about journeys you or your contacts started</string>
+    <string name="channel_sharing_name">Location sharing</string>
+    <string name="channel_sharing_description">Shown while you are sharing your location</string>
+    <string name="channel_general_name">General</string>
+    <string name="channel_general_description">Donor requests and account messages</string>
+    <string name="notification_public_title">SAFE KARACHI</string>
+    <string name="notification_public_body">You have a new alert. Unlock to view.</string>
+    <string name="sharing_notification_title">Sharing your location</string>
+    <string name="sharing_notification_body">Your trusted contacts can see where you are. Tap to manage.</string>
+    <string name="stop_sharing">Stop sharing</string>
+</resources>
