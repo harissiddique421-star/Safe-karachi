@@ -1,0 +1,672 @@
+rules_version = '2';
+
+// SAFE KARACHI Firestore security rules.
+//
+// Principles:
+//  * Default deny. Anything not matched below is refused.
+//  * Privileged transitions (creating SOS incidents, creating recipient
+//    records, delivery fan-out, admin roles, audit logs, notifications) are
+//    written only by the trusted backend (Cloud Functions with the Admin SDK),
+//    which bypasses these rules. Clients cannot create them.
+//  * Admin rights come only from the `admin` custom claim, which is set by a
+//    trusted server-side process. adminRoles documents are informational and
+//    are never used to grant access.
+//  * Server timestamps: clients must write FieldValue.serverTimestamp(), which
+//    the rules see as request.time.
+//  * Rules do not filter queries. Every client query must include the
+//    constraints that the matching `list` rule requires.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------------
+    // Generic helpers
+    // ---------------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function data() {
+      return request.resource.data;
+    }
+
+    function hasOnlyKeys(keys) {
+      return data().keys().hasOnly(keys);
+    }
+
+    function hasAllKeys(keys) {
+      return data().keys().hasAll(keys);
+    }
+
+    function changesOnly(keys) {
+      return data().diff(resource.data).affectedKeys().hasOnly(keys);
+    }
+
+    function unchanged(key) {
+      return !data().diff(resource.data).affectedKeys().hasAny([key]);
+    }
+
+    function isNonEmptyString(value, maxLength) {
+      return value is string && value.size() > 0 && value.size() <= maxLength;
+    }
+
+    function isOptionalString(value, maxLength) {
+      return value == null || (value is string && value.size() <= maxLength);
+    }
+
+    function isLanguage(value) {
+      return value in ['en', 'ur', 'roman_ur'];
+    }
+
+    function isNow(value) {
+      return value is timestamp && value == request.time;
+    }
+
+    function isValidLocation(loc) {
+      return loc is map
+        && loc.keys().hasOnly(['latitude', 'longitude', 'accuracyMeters', 'capturedAt'])
+        && loc.keys().hasAll(['latitude', 'longitude', 'accuracyMeters', 'capturedAt'])
+        && loc.latitude is number && loc.latitude >= -90 && loc.latitude <= 90
+        && loc.longitude is number && loc.longitude >= -180 && loc.longitude <= 180
+        && loc.accuracyMeters is number && loc.accuracyMeters >= 0 && loc.accuracyMeters <= 100000
+        // capturedAt is the time of the device fix. It may be older than the
+        // write (stale fixes are allowed but labelled in the UI) but not from
+        // the future beyond small clock skew.
+        && loc.capturedAt is timestamp
+        && loc.capturedAt <= request.time + duration.value(2, 'm')
+        && loc.capturedAt >= request.time - duration.value(24, 'h');
+    }
+
+    // ---------------------------------------------------------------------
+    // Trust relationships
+    // ---------------------------------------------------------------------
+
+    function trustedContactPath(ownerUid, contactUid) {
+      return /databases/$(database)/documents/users/$(ownerUid)/trustedContacts/$(contactUid);
+    }
+
+    // True when the signed-in user is an accepted trusted contact of ownerUid.
+    function isAcceptedContactOf(ownerUid) {
+      return isSignedIn()
+        && exists(trustedContactPath(ownerUid, request.auth.uid))
+        && get(trustedContactPath(ownerUid, request.auth.uid)).data.status == 'accepted';
+    }
+
+    // ---------------------------------------------------------------------
+    // SOS incident helpers
+    // ---------------------------------------------------------------------
+
+    function incidentPath(incidentId) {
+      return /databases/$(database)/documents/sosIncidents/$(incidentId);
+    }
+
+    function incident(incidentId) {
+      return get(incidentPath(incidentId)).data;
+    }
+
+    function isActiveIncident(incidentId) {
+      return incident(incidentId).status == 'active';
+    }
+
+    function isIncidentOwner(incidentId) {
+      return isSignedIn() && incident(incidentId).ownerUid == request.auth.uid;
+    }
+
+    // A recipient record exists only if the backend selected this user as an
+    // accepted trusted contact when the incident was created. Access is also
+    // withdrawn immediately if the trust relationship is later removed.
+    function isAuthorizedRecipient(incidentId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/sosIncidents/$(incidentId)/recipients/$(request.auth.uid))
+        && isAcceptedContactOf(incident(incidentId).ownerUid);
+    }
+
+    // Recipients keep read access to a closed incident for 24 hours so they
+    // can see that it was resolved. Location is cleared on close.
+    function isRecentlyClosed(incidentData) {
+      return incidentData.status in ['resolved', 'cancelled']
+        && incidentData.resolvedAt is timestamp
+        && request.time < incidentData.resolvedAt + duration.value(24, 'h');
+    }
+
+    // ---------------------------------------------------------------------
+    // users/{uid}
+    // ---------------------------------------------------------------------
+
+    match /users/{uid} {
+      function isValidProfileFields() {
+        return isNonEmptyString(data().displayName, 80)
+          && isOptionalString(data().phoneNumber, 20)
+          && isOptionalString(data().photoUrl, 500)
+          && isLanguage(data().preferredLanguage);
+      }
+
+      allow get: if isOwner(uid)
+        || isAdmin()
+        || isAcceptedContactOf(uid)
+        // the owner may read the basic profile of their own accepted contacts
+        || (isSignedIn()
+            && exists(trustedContactPath(request.auth.uid, uid))
+            && get(trustedContactPath(request.auth.uid, uid)).data.status == 'accepted');
+
+      allow list: if isAdmin();
+
+      allow create: if isOwner(uid)
+        && hasOnlyKeys(['uid', 'displayName', 'email', 'phoneNumber', 'photoUrl',
+                        'preferredLanguage', 'accountStatus', 'createdAt', 'updatedAt'])
+        && hasAllKeys(['uid', 'displayName', 'preferredLanguage', 'accountStatus',
+                       'createdAt', 'updatedAt'])
+        && data().uid == uid
+        && data().accountStatus == 'active'
+        && (data().get('email', null) == null || data().email == request.auth.token.email)
+        && isNow(data().createdAt)
+        && isNow(data().updatedAt)
+        && isValidProfileFields();
+
+      allow update: if isOwner(uid)
+        && resource.data.accountStatus == 'active'
+        && changesOnly(['displayName', 'phoneNumber', 'photoUrl', 'preferredLanguage', 'updatedAt'])
+        && isNow(data().updatedAt)
+        && isValidProfileFields();
+
+      // Moderation from the admin dashboard.
+      allow update: if isAdmin()
+        && changesOnly(['accountStatus', 'updatedAt'])
+        && data().accountStatus in ['active', 'suspended']
+        && isNow(data().updatedAt);
+
+      // Account deletion is handled by the backend so related data is cleaned up.
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && docId == 'security'
+          && hasOnlyKeys(['locationSharingEnabled', 'emergencyNotificationsEnabled',
+                          'preferredAlertLanguage', 'sosCountdownSeconds',
+                          'createdAt', 'updatedAt'])
+          && data().locationSharingEnabled is bool
+          && data().emergencyNotificationsEnabled is bool
+          && isLanguage(data().preferredAlertLanguage)
+          && (!('sosCountdownSeconds' in data())
+              || (data().sosCountdownSeconds is int
+                  && data().sosCountdownSeconds >= 0
+                  && data().sosCountdownSeconds <= 10))
+          && data().createdAt is timestamp
+          && isNow(data().updatedAt);
+        allow delete: if false;
+      }
+
+      match /fcmTokens/{tokenId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && hasOnlyKeys(['token', 'platform', 'createdAt', 'updatedAt'])
+          && isNonEmptyString(data().token, 4096)
+          && data().platform == 'android'
+          && data().createdAt is timestamp
+          && isNow(data().updatedAt);
+      }
+
+      // users/{uid}/trustedContacts/{contactUid}
+      //  * uid is the protected person (the one who may raise SOS).
+      //  * contactUid is the person who receives their alerts.
+      //  * Created only by the contact, by redeeming an invite the owner made.
+      //    That is the contact's explicit acceptance.
+      match /trustedContacts/{contactUid} {
+        allow read: if isOwner(uid) || isOwner(contactUid);
+
+        allow create: if isOwner(contactUid)
+          && contactUid != uid
+          && hasOnlyKeys(['contactUserId', 'displayName', 'relationship', 'status',
+                          'inviteCode', 'invitationCreatedAt', 'acceptedAt'])
+          && data().contactUserId == contactUid
+          && isNonEmptyString(data().displayName, 80)
+          && data().relationship in ['family', 'friend', 'colleague', 'neighbour', 'other']
+          && data().status == 'accepted'
+          && isNow(data().acceptedAt)
+          && data().inviteCode is string
+          && get(/databases/$(database)/documents/invites/$(data().inviteCode)).data.ownerUid == uid
+          && get(/databases/$(database)/documents/invites/$(data().inviteCode)).data.status == 'open'
+          && get(/databases/$(database)/documents/invites/$(data().inviteCode)).data.expiresAt > request.time
+          && data().invitationCreatedAt == get(/databases/$(database)/documents/invites/$(data().inviteCode)).data.createdAt
+          // the invite must be marked redeemed by this contact in the same batch
+          && getAfter(/databases/$(database)/documents/invites/$(data().inviteCode)).data.status == 'redeemed'
+          && getAfter(/databases/$(database)/documents/invites/$(data().inviteCode)).data.redeemedBy == contactUid;
+
+        // The owner may relabel a contact.
+        allow update: if isOwner(uid)
+          && changesOnly(['displayName', 'relationship'])
+          && isNonEmptyString(data().displayName, 80)
+          && data().relationship in ['family', 'friend', 'colleague', 'neighbour', 'other'];
+
+        // Either side can end the relationship at any time.
+        allow delete: if isOwner(uid) || isOwner(contactUid);
+      }
+    }
+
+    // A contact can list the people who trust them. The query must filter on
+    // contactUserId == their uid.
+    match /{path=**}/trustedContacts/{contactUid} {
+      allow read: if isSignedIn() && resource.data.contactUserId == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------------------
+    // invites/{code}: one-time trusted-contact invitations
+    // ---------------------------------------------------------------------
+
+    match /invites/{code} {
+      // Anyone signed in who knows the random code may read it. Listing is
+      // limited to the owner, so codes cannot be enumerated.
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && code.size() >= 12 && code.size() <= 32
+        && code.matches('^[A-Z2-9]+$')
+        && hasOnlyKeys(['ownerUid', 'ownerDisplayName', 'relationship', 'status',
+                        'createdAt', 'expiresAt'])
+        && data().ownerUid == request.auth.uid
+        && isNonEmptyString(data().ownerDisplayName, 80)
+        && data().relationship in ['family', 'friend', 'colleague', 'neighbour', 'other']
+        && data().status == 'open'
+        && isNow(data().createdAt)
+        && data().expiresAt is timestamp
+        && data().expiresAt > request.time
+        && data().expiresAt <= request.time + duration.value(7, 'd');
+
+      // Redeem: done in a batch together with creating the trustedContacts doc.
+      allow update: if isSignedIn()
+        && resource.data.status == 'open'
+        && resource.data.expiresAt > request.time
+        && resource.data.ownerUid != request.auth.uid
+        && changesOnly(['status', 'redeemedBy', 'redeemedAt'])
+        && data().status == 'redeemed'
+        && data().redeemedBy == request.auth.uid
+        && isNow(data().redeemedAt)
+        && existsAfter(trustedContactPath(resource.data.ownerUid, request.auth.uid));
+
+      // The owner can revoke an unused invite.
+      allow update: if isOwner(resource.data.ownerUid)
+        && resource.data.status == 'open'
+        && changesOnly(['status'])
+        && data().status == 'revoked';
+
+      allow delete: if isOwner(resource.data.ownerUid);
+    }
+
+    // ---------------------------------------------------------------------
+    // sosIncidents/{incidentId}
+    // Created only by the backend (createSosIncident callable function).
+    // ---------------------------------------------------------------------
+
+    match /sosIncidents/{incidentId} {
+      allow get: if isOwner(resource.data.ownerUid)
+        || isAdmin()
+        || ((resource.data.status == 'active' || isRecentlyClosed(resource.data))
+            && isAuthorizedRecipient(incidentId));
+
+      // The owner's own incident history. The query must filter ownerUid.
+      allow list: if isOwner(resource.data.ownerUid) || isAdmin();
+
+      allow create, delete: if false;
+
+      // Owner location update while the incident is active. Rate limited to
+      // one update every 5 seconds.
+      allow update: if isOwner(resource.data.ownerUid)
+        && resource.data.status == 'active'
+        && resource.data.locationSharingActive == true
+        && changesOnly(['lastLocation', 'locationAvailable', 'updatedAt'])
+        && isValidLocation(data().lastLocation)
+        && data().locationAvailable == true
+        && isNow(data().updatedAt)
+        && request.time > resource.data.updatedAt + duration.value(5, 's');
+
+      // Owner resolves or cancels. Location sharing stops and the last
+      // location is cleared from the shared document.
+      allow update: if isOwner(resource.data.ownerUid)
+        && resource.data.status == 'active'
+        && changesOnly(['status', 'resolvedAt', 'updatedAt', 'locationSharingActive',
+                        'lastLocation', 'locationAvailable'])
+        && data().status in ['resolved', 'cancelled']
+        && isNow(data().resolvedAt)
+        && isNow(data().updatedAt)
+        && data().locationSharingActive == false
+        && data().lastLocation == null
+        && data().locationAvailable == false;
+
+      // sosIncidents/{incidentId}/recipients/{recipientUid}
+      // Created by the backend. deliveryStatus queued/sent/failed/expired is
+      // written by the backend only. A recipient may record:
+      //  * device receipt (delivered), from the app when the FCM message arrives
+      //  * their own response (seen, acknowledged, unable_to_help)
+      match /recipients/{recipientUid} {
+        allow get: if isIncidentOwner(incidentId)
+          || isAdmin()
+          || (isOwner(recipientUid) && isAuthorizedRecipient(incidentId))
+          // recipients may see who else has acknowledged
+          || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
+
+        allow list: if isIncidentOwner(incidentId)
+          || isAdmin()
+          || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
+
+        allow create, delete: if false;
+
+        // Device-level receipt.
+        allow update: if isOwner(recipientUid)
+          && isAuthorizedRecipient(incidentId)
+          && isActiveIncident(incidentId)
+          && resource.data.deliveryStatus in ['queued', 'sent']
+          && changesOnly(['deliveryStatus', 'deliveredAt', 'lastUpdatedAt'])
+          && data().deliveryStatus == 'delivered'
+          && isNow(data().deliveredAt)
+          && isNow(data().lastUpdatedAt);
+
+        // Opened the incident.
+        allow update: if isOwner(recipientUid)
+          && isAuthorizedRecipient(incidentId)
+          && isActiveIncident(incidentId)
+          && resource.data.responseStatus == 'pending'
+          && changesOnly(['responseStatus', 'seenAt', 'lastUpdatedAt'])
+          && data().responseStatus == 'seen'
+          && isNow(data().seenAt)
+          && isNow(data().lastUpdatedAt);
+
+        // Explicit response. Acknowledgement is not proof that help arrived.
+        allow update: if isOwner(recipientUid)
+          && isAuthorizedRecipient(incidentId)
+          && isActiveIncident(incidentId)
+          && changesOnly(['responseStatus', 'responseType', 'acknowledgedAt', 'seenAt',
+                          'lastUpdatedAt'])
+          && ((data().responseStatus == 'acknowledged' && data().responseType == 'responding')
+              || (data().responseStatus == 'unable_to_help' && data().responseType == 'unable_to_help'))
+          && isNow(data().acknowledgedAt)
+          && isNow(data().lastUpdatedAt)
+          && (unchanged('seenAt') || (resource.data.seenAt == null && isNow(data().seenAt)));
+      }
+
+      // Append-only event log. Clients can only log events as themselves.
+      match /events/{eventId} {
+        allow read: if isIncidentOwner(incidentId)
+          || isAdmin()
+          || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
+
+        allow create: if isSignedIn()
+          && isActiveIncident(incidentId)
+          && (isIncidentOwner(incidentId) || isAuthorizedRecipient(incidentId))
+          && hasOnlyKeys(['eventType', 'actorUid', 'createdAt', 'metadata'])
+          && data().actorUid == request.auth.uid
+          && isNow(data().createdAt)
+          && data().eventType in ['incident_viewed', 'responding', 'unable_to_help',
+                                  'call_started', 'map_opened', 'location_shared',
+                                  'resolved_by_owner', 'cancelled_by_owner']
+          && data().metadata is map
+          && data().metadata.size() <= 10;
+
+        allow update, delete: if false;
+      }
+
+      // Location trail. Written by the owner while the incident is active.
+      // expireAt drives a Firestore TTL policy (see firestore.indexes.json).
+      match /locations/{locationId} {
+        allow read: if isIncidentOwner(incidentId)
+          || isAdmin()
+          || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
+
+        allow create: if isIncidentOwner(incidentId)
+          && isActiveIncident(incidentId)
+          && incident(incidentId).locationSharingActive == true
+          && hasOnlyKeys(['latitude', 'longitude', 'accuracyMeters', 'capturedAt',
+                          'receivedAt', 'expireAt'])
+          && isValidLocation({
+               'latitude': data().latitude,
+               'longitude': data().longitude,
+               'accuracyMeters': data().accuracyMeters,
+               'capturedAt': data().capturedAt
+             })
+          && isNow(data().receivedAt)
+          && data().expireAt is timestamp
+          && data().expireAt > request.time
+          && data().expireAt <= request.time + duration.value(31, 'd');
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Recipients find incidents that involve them. The query must filter
+    // recipientUid == their uid.
+    match /{path=**}/recipients/{recipientUid} {
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+    }
+
+    // ---------------------------------------------------------------------
+    // journeys/{journeyId}
+    // ---------------------------------------------------------------------
+
+    match /journeys/{journeyId} {
+      allow get: if isOwner(resource.data.ownerUid)
+        || isAdmin()
+        || (isSignedIn()
+            && request.auth.uid in resource.data.sharingContactIds
+            && isAcceptedContactOf(resource.data.ownerUid));
+
+      // Owner history, or journeys shared with me. The query must filter on
+      // ownerUid or use array-contains on sharingContactIds. The trust check
+      // is enforced again on get and by the backend.
+      allow list: if isOwner(resource.data.ownerUid)
+        || (isSignedIn()
+            && request.auth.uid in resource.data.sharingContactIds
+            && resource.data.status in ['active', 'overdue']);
+
+      allow create: if isSignedIn()
+        && hasOnlyKeys(['ownerUid', 'destinationLabel', 'status', 'expectedArrivalAt',
+                        'startedAt', 'arrivedAt', 'sharingContactIds', 'lastLocation',
+                        'escalationMode', 'createdAt', 'updatedAt'])
+        && data().ownerUid == request.auth.uid
+        && isNonEmptyString(data().destinationLabel, 120)
+        && data().status == 'active'
+        && data().expectedArrivalAt is timestamp
+        && data().expectedArrivalAt > request.time
+        && data().expectedArrivalAt <= request.time + duration.value(24, 'h')
+        && isNow(data().startedAt)
+        && isNow(data().createdAt)
+        && isNow(data().updatedAt)
+        && data().arrivedAt == null
+        && data().sharingContactIds is list
+        && data().sharingContactIds.size() <= 10
+        && !(request.auth.uid in data().sharingContactIds)
+        && (data().lastLocation == null || isValidLocation(data().lastLocation))
+        && data().escalationMode in ['remind_me_only', 'notify_contacts_after_grace'];
+
+      allow update: if isOwner(resource.data.ownerUid)
+        && resource.data.status in ['active', 'overdue']
+        && changesOnly(['status', 'arrivedAt', 'expectedArrivalAt', 'lastLocation', 'updatedAt'])
+        && isNow(data().updatedAt)
+        && (data().lastLocation == null || isValidLocation(data().lastLocation))
+        && (
+          // still travelling (location update or extension)
+          (data().status == resource.data.status
+             && unchanged('arrivedAt')
+             && data().expectedArrivalAt is timestamp
+             && data().expectedArrivalAt <= request.time + duration.value(24, 'h'))
+          // extension after a missed check-in
+          || (resource.data.status == 'overdue'
+             && data().status == 'active'
+             && unchanged('arrivedAt')
+             && data().expectedArrivalAt > request.time
+             && data().expectedArrivalAt <= request.time + duration.value(24, 'h'))
+          || (data().status == 'arrived' && isNow(data().arrivedAt) && unchanged('expectedArrivalAt'))
+          || (data().status == 'cancelled' && unchanged('arrivedAt') && unchanged('expectedArrivalAt'))
+        );
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Directories (managed by admins)
+    // ---------------------------------------------------------------------
+
+    match /medicalFacilities/{facilityId} {
+      // Public queries must filter verificationStatus == 'verified'.
+      allow read: if resource.data.verificationStatus == 'verified' || isAdmin();
+      allow create, update: if isAdmin()
+        && hasOnlyKeys(['name', 'address', 'area', 'phone', 'latitude', 'longitude',
+                        'facilityType', 'verificationStatus', 'lastVerifiedAt',
+                        'verifiedBy', 'sourceNote', 'updatedAt'])
+        && isNonEmptyString(data().name, 200)
+        && data().facilityType in ['hospital', 'clinic', 'blood_bank', 'pharmacy', 'trauma_centre']
+        && data().verificationStatus in ['pending', 'verified', 'rejected']
+        && (data().verificationStatus != 'verified'
+            || (data().lastVerifiedAt is timestamp && data().verifiedBy == request.auth.uid))
+        && isNow(data().updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    match /emergencyServices/{serviceId} {
+      allow read: if resource.data.verificationStatus == 'verified' || isAdmin();
+      allow create, update: if isAdmin()
+        && hasOnlyKeys(['name', 'phone', 'category', 'city', 'verificationStatus',
+                        'lastVerifiedAt', 'verifiedBy', 'sourceNote', 'sortOrder', 'updatedAt'])
+        && isNonEmptyString(data().name, 200)
+        && isNonEmptyString(data().phone, 30)
+        && data().category in ['police', 'ambulance', 'fire', 'rescue', 'women_helpline',
+                               'child_helpline', 'other']
+        && data().verificationStatus in ['pending', 'verified', 'rejected']
+        && (data().verificationStatus != 'verified'
+            || (data().lastVerifiedAt is timestamp && data().verifiedBy == request.auth.uid))
+        && isNow(data().updatedAt);
+      allow delete: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------------
+    // Blood donors and requests
+    // ---------------------------------------------------------------------
+
+    // Donor records are private to the donor and admins. Discovery happens
+    // through the backend, which returns only approximate, consented matches.
+    match /bloodDonors/{donorUid} {
+      allow read: if isOwner(donorUid) || isAdmin();
+
+      allow create: if isOwner(donorUid)
+        && hasOnlyKeys(['ownerUid', 'bloodGroup', 'area', 'availability',
+                        'consentToContact', 'verificationStatus', 'updatedAt'])
+        && data().ownerUid == donorUid
+        && data().bloodGroup in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
+        && isNonEmptyString(data().area, 80)
+        && data().availability is bool
+        && data().consentToContact is bool
+        && data().verificationStatus == 'pending'
+        && isNow(data().updatedAt);
+
+      allow update: if isOwner(donorUid)
+        && changesOnly(['bloodGroup', 'area', 'availability', 'consentToContact', 'updatedAt'])
+        && data().bloodGroup in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
+        && isNonEmptyString(data().area, 80)
+        && data().availability is bool
+        && data().consentToContact is bool
+        && isNow(data().updatedAt);
+
+      allow update: if isAdmin()
+        && changesOnly(['verificationStatus', 'updatedAt'])
+        && data().verificationStatus in ['pending', 'verified', 'rejected', 'suspended']
+        && isNow(data().updatedAt);
+
+      allow delete: if isOwner(donorUid) || isAdmin();
+    }
+
+    match /bloodRequests/{requestId} {
+      // Approved requests are visible to signed-in users. Pending ones only
+      // to the requester and moderators.
+      allow read: if isOwner(resource.data.requesterUid)
+        || isAdmin()
+        || (isSignedIn() && resource.data.status == 'approved');
+
+      allow create: if isSignedIn()
+        && hasOnlyKeys(['requesterUid', 'bloodGroup', 'area', 'urgency', 'facilityName',
+                        'status', 'createdAt', 'updatedAt'])
+        && data().requesterUid == request.auth.uid
+        && data().bloodGroup in ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-']
+        && isNonEmptyString(data().area, 80)
+        && data().urgency in ['routine', 'urgent', 'critical']
+        && isOptionalString(data().get('facilityName', null), 200)
+        && data().status == 'pending_verification'
+        && isNow(data().createdAt)
+        && isNow(data().updatedAt);
+
+      allow update: if isOwner(resource.data.requesterUid)
+        && resource.data.status in ['pending_verification', 'approved']
+        && changesOnly(['status', 'updatedAt'])
+        && data().status == 'cancelled'
+        && isNow(data().updatedAt);
+
+      allow update: if isAdmin()
+        && changesOnly(['status', 'updatedAt', 'moderatedBy', 'moderationNote'])
+        && data().status in ['pending_verification', 'approved', 'rejected', 'fulfilled', 'expired']
+        && data().moderatedBy == request.auth.uid
+        && isNow(data().updatedAt);
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // In-app notifications (written by the backend)
+    // ---------------------------------------------------------------------
+
+    match /notifications/{notificationId} {
+      // Queries must filter recipientUid == own uid.
+      allow read: if isOwner(resource.data.recipientUid);
+      allow update: if isOwner(resource.data.recipientUid)
+        && resource.data.readAt == null
+        && changesOnly(['readAt'])
+        && isNow(data().readAt);
+      allow create, delete: if false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Admin roles and audit logs (backend only)
+    // ---------------------------------------------------------------------
+
+    match /adminRoles/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Abuse reports from users, reviewed by admins.
+    match /abuseReports/{reportId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.reporterUid == request.auth.uid);
+      allow create: if isSignedIn()
+        && hasOnlyKeys(['reporterUid', 'targetType', 'targetId', 'reason', 'details',
+                        'status', 'createdAt'])
+        && data().reporterUid == request.auth.uid
+        && data().targetType in ['blood_request', 'blood_donor', 'user', 'facility', 'service']
+        && isNonEmptyString(data().targetId, 128)
+        && data().reason in ['spam', 'fraud', 'harassment', 'wrong_information', 'other']
+        && isOptionalString(data().get('details', null), 1000)
+        && data().status == 'open'
+        && isNow(data().createdAt);
+      allow update: if isAdmin()
+        && changesOnly(['status'])
+        && data().status in ['open', 'reviewed', 'actioned', 'dismissed'];
+      allow delete: if false;
+    }
+
+    // Everything else is denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

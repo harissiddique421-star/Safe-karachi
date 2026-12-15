@@ -1,0 +1,11 @@
+rules_version = '2';
+
+// SAFE KARACHI does not use Cloud Storage yet. Deny everything until a
+// reviewed feature (for example profile photos) needs it.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,32 @@
+# Android / Gradle
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Firebase credentials and config: never commit
+app/google-services.json
+**/serviceAccount*.json
+**/*-adminsdk-*.json
+.firebaserc
+.runtimeconfig.json
+*.local
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+
+# Node
+node_modules/
+functions/lib/
+admin-dashboard/dist/
+.env
+.env.*
+!.env.example
