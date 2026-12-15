@@ -1,7 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import { connectAuthEmulator, getAuth } from 'firebase/auth';
-import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
+import { connectFunctionsEmulator, getFunctions, httpsCallable, httpsCallableFromURL } from 'firebase/functions';
 
 const env = import.meta.env;
 export const useEmulators = env.VITE_USE_EMULATORS === 'true';
@@ -30,6 +30,9 @@ if (useEmulators) {
 
 /** Every admin read and write goes through these audited backend callables. */
 export async function call<T>(name: 'admin' | 'adminIncidents' | 'adminUsers' | 'adminStats' | 'adminQueues', data?: unknown): Promise<T> {
-  const result = await httpsCallable(functions, name)(data);
+  // VITE_SERVER_URL points at the free Vercel server; empty means Cloud Functions.
+  const server = (env.VITE_SERVER_URL ?? '').replace(/\/$/, '');
+  const fn = server && !useEmulators ? httpsCallableFromURL(functions, `${server}/api/${name}`) : httpsCallable(functions, name);
+  const result = await fn(data);
   return result.data as T;
 }

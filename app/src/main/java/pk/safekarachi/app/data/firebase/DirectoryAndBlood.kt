@@ -4,7 +4,6 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
-import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -75,7 +74,7 @@ class FirestoreDirectoryRepository @Inject constructor(
 class FirebaseBloodRepository @Inject constructor(
     private val auth: FirebaseAuth,
     private val db: FirebaseFirestore,
-    private val functions: FirebaseFunctions,
+    private val backend: Backend,
 ) : BloodRepository {
     private fun me() = auth.currentUser?.uid ?: error("not signed in")
 
@@ -112,7 +111,7 @@ class FirebaseBloodRepository @Inject constructor(
     }
 
     override suspend fun searchDonors(bloodGroup: BloodGroup, area: String): Outcome<List<DonorMatch>> = outcome {
-        val result = functions.getHttpsCallable("findDonors")
+        val result = backend.callable("findDonors")
             .call(mapOf("bloodGroup" to bloodGroup.label, "area" to area)).await()
         @Suppress("UNCHECKED_CAST")
         val matches = ((result.data as? Map<String, Any?>)?.get("matches") as? List<Map<String, Any?>>).orEmpty()
@@ -124,7 +123,7 @@ class FirebaseBloodRepository @Inject constructor(
     }
 
     override suspend fun requestContact(matchToken: String, requestId: String): Outcome<Unit> = outcome {
-        functions.getHttpsCallable("requestDonor")
+        backend.callable("requestDonor")
             .call(mapOf("matchToken" to matchToken, "bloodRequestId" to requestId)).await(); Unit
     }
 

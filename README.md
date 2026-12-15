@@ -11,7 +11,7 @@ or ambulance services, and it never claims help was dispatched.
 |---|---|
 | `app/` | Android app (Kotlin, Jetpack Compose, Hilt, Room, WorkManager) |
 | `core/domain/` | Pure Kotlin business logic (SOS engine, use cases) with unit tests |
-| `functions/` | Cloud Functions (TypeScript): SOS fan-out, journeys, donors, admin, retention |
+| `functions/` | Backend (TypeScript): runs free on Vercel (`functions/api`) or on Firebase Cloud Functions |
 | `firestore.rules`, `firestore.indexes.json` | Security rules and indexes |
 | `firebase-tests/` | Rules tests against the Firestore emulator |
 | `admin-dashboard/` | React admin dashboard (role-gated, audited) |
@@ -25,7 +25,7 @@ See [docs/deployment-guide.md](docs/deployment-guide.md). Current status is in
 ## Tests
 ```bash
 cd firebase-tests && npm ci && npm test       # 90 rules tests
-cd functions && npm ci && npm test            # 30 backend tests
+cd functions && npm ci && npm test            # 37 backend tests
 cd admin-dashboard && npm ci && npm test      # dashboard permission tests
 ./gradlew :core:domain:test                   # domain tests
 ```
