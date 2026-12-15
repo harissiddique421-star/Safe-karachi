@@ -2,9 +2,8 @@
 #  - AGP 9.5.3 (needs Gradle 9.6.0, max API 37), Kotlin 2.5.0, Compose BOM 2026.12.00,
 #    Firebase BoM 35.3.0, google-services 4.6.0, Crashlytics plugin 3.0.8,
 #    Hilt 2.61, KSP 2.3.15, coroutines 1.11.0.
-#  - AndroidX library versions marked "verify" could not be checked from the build
-#    environment (Google Maven was blocked). Run a dependency update check at the
-#    first Android Studio sync and bump them to the newest stable releases.
+#  - AndroidX library versions checked against Google Maven on 2026-12-15 and bumped to
+#    the newest stable releases. These need compileSdk 37.1 (see app/build.gradle.kts).
 [versions]
 agp = "9.5.3"
 kotlin = "2.5.0"
@@ -18,24 +17,24 @@ serializationJson = "1.13.0"
 composeBom = "2026.12.00"
 firebaseBom = "35.3.0"
 
-coreKtx = "1.16.0"            # verify
-activityCompose = "1.10.1"    # verify
-lifecycle = "2.9.1"           # verify
-navigation = "2.9.0"          # verify
-room = "2.7.2"                # verify
-datastore = "1.1.7"           # verify
-work = "2.10.2"               # verify
-androidxHilt = "1.2.0"        # verify
-splashscreen = "1.0.1"        # verify
+coreKtx = "1.19.1"
+activityCompose = "1.13.0"
+lifecycle = "2.11.1"
+navigation = "2.10.2"
+room = "2.8.5"
+datastore = "1.3.0"
+work = "2.12.0"
+androidxHilt = "1.4.0"
+splashscreen = "1.2.0"
 materialIconsExtended = "1.7.8"
-playServicesLocation = "21.3.0" # verify
+playServicesLocation = "21.4.0"
 
 junit4 = "4.13.2"
 turbine = "1.2.1"
 truth = "1.4.5"
 mockk = "1.14.13"
-androidxTestExt = "1.2.1"     # verify
-espresso = "3.6.1"            # verify
+androidxTestExt = "1.3.0"
+espresso = "3.7.0"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -84,6 +83,9 @@ play-services-location = { module = "com.google.android.gms:play-services-locati
 
 hilt-android = { module = "com.google.dagger:hilt-android", version.ref = "hilt" }
 hilt-compiler = { module = "com.google.dagger:hilt-compiler", version.ref = "hilt" }
+# Hilt 2.61 bundles kotlin-metadata-jvm 2.3.x, which cannot read Kotlin 2.5 class metadata.
+# Adding the matching version to the processor path lets Gradle pick the newer one.
+kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlin" }
 hilt-android-testing = { module = "com.google.dagger:hilt-android-testing", version.ref = "hilt" }
 
 junit4 = { module = "junit:junit", version.ref = "junit4" }
