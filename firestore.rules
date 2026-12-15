@@ -150,15 +150,16 @@ service cloud.firestore {
           && isLanguage(data().preferredLanguage);
       }
 
+      // Admins do not read profiles directly; the backend returns minimal,
+      // audit-logged fields for moderation.
       allow get: if isOwner(uid)
-        || isAdmin()
         || isAcceptedContactOf(uid)
         // the owner may read the basic profile of their own accepted contacts
         || (isSignedIn()
             && exists(trustedContactPath(request.auth.uid, uid))
             && get(trustedContactPath(request.auth.uid, uid)).data.status == 'accepted');
 
-      allow list: if isAdmin();
+      allow list: if false;
 
       allow create: if isOwner(uid)
         && hasOnlyKeys(['uid', 'displayName', 'email', 'phoneNumber', 'photoUrl',
@@ -178,11 +179,7 @@ service cloud.firestore {
         && isNow(data().updatedAt)
         && isValidProfileFields();
 
-      // Moderation from the admin dashboard.
-      allow update: if isAdmin()
-        && changesOnly(['accountStatus', 'updatedAt'])
-        && data().accountStatus in ['active', 'suspended']
-        && isNow(data().updatedAt);
+      // Account status changes go through the audited admin backend.
 
       // Account deletion is handled by the backend so related data is cleaned up.
       allow delete: if false;
@@ -216,6 +213,16 @@ service cloud.firestore {
           && isNow(data().updatedAt);
       }
 
+      // People this user has blocked. Blocked users cannot redeem this
+      // user's invites.
+      match /blocks/{blockedUid} {
+        allow read, delete: if isOwner(uid);
+        allow create: if isOwner(uid)
+          && blockedUid != uid
+          && hasOnlyKeys(['blockedAt'])
+          && isNow(data().blockedAt);
+      }
+
       // users/{uid}/trustedContacts/{contactUid}
       //  * uid is the protected person (the one who may raise SOS).
       //  * contactUid is the person who receives their alerts.
@@ -226,6 +233,7 @@ service cloud.firestore {
 
         allow create: if isOwner(contactUid)
           && contactUid != uid
+          && !exists(/databases/$(database)/documents/users/$(uid)/blocks/$(contactUid))
           && hasOnlyKeys(['contactUserId', 'displayName', 'relationship', 'status',
                           'inviteCode', 'invitationCreatedAt', 'acceptedAt'])
           && data().contactUserId == contactUid
@@ -309,13 +317,14 @@ service cloud.firestore {
     // ---------------------------------------------------------------------
 
     match /sosIncidents/{incidentId} {
+      // Admins review incidents only through the backend, which never returns
+      // location and audit-logs every read.
       allow get: if isOwner(resource.data.ownerUid)
-        || isAdmin()
         || ((resource.data.status == 'active' || isRecentlyClosed(resource.data))
             && isAuthorizedRecipient(incidentId));
 
       // The owner's own incident history. The query must filter ownerUid.
-      allow list: if isOwner(resource.data.ownerUid) || isAdmin();
+      allow list: if isOwner(resource.data.ownerUid);
 
       allow create, delete: if false;
 
@@ -350,13 +359,11 @@ service cloud.firestore {
       //  * their own response (seen, acknowledged, unable_to_help)
       match /recipients/{recipientUid} {
         allow get: if isIncidentOwner(incidentId)
-          || isAdmin()
           || (isOwner(recipientUid) && isAuthorizedRecipient(incidentId))
           // recipients may see who else has acknowledged
           || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
 
         allow list: if isIncidentOwner(incidentId)
-          || isAdmin()
           || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
 
         allow create, delete: if false;
@@ -397,7 +404,6 @@ service cloud.firestore {
       // Append-only event log. Clients can only log events as themselves.
       match /events/{eventId} {
         allow read: if isIncidentOwner(incidentId)
-          || isAdmin()
           || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
 
         allow create: if isSignedIn()
@@ -419,7 +425,6 @@ service cloud.firestore {
       // expireAt drives a Firestore TTL policy (see firestore.indexes.json).
       match /locations/{locationId} {
         allow read: if isIncidentOwner(incidentId)
-          || isAdmin()
           || (isAuthorizedRecipient(incidentId) && isActiveIncident(incidentId));
 
         allow create: if isIncidentOwner(incidentId)
@@ -454,7 +459,6 @@ service cloud.firestore {
 
     match /journeys/{journeyId} {
       allow get: if isOwner(resource.data.ownerUid)
-        || isAdmin()
         || (isSignedIn()
             && request.auth.uid in resource.data.sharingContactIds
             && isAcceptedContactOf(resource.data.ownerUid));
@@ -518,33 +522,14 @@ service cloud.firestore {
     match /medicalFacilities/{facilityId} {
       // Public queries must filter verificationStatus == 'verified'.
       allow read: if resource.data.verificationStatus == 'verified' || isAdmin();
-      allow create, update: if isAdmin()
-        && hasOnlyKeys(['name', 'address', 'area', 'phone', 'latitude', 'longitude',
-                        'facilityType', 'verificationStatus', 'lastVerifiedAt',
-                        'verifiedBy', 'sourceNote', 'updatedAt'])
-        && isNonEmptyString(data().name, 200)
-        && data().facilityType in ['hospital', 'clinic', 'blood_bank', 'pharmacy', 'trauma_centre']
-        && data().verificationStatus in ['pending', 'verified', 'rejected']
-        && (data().verificationStatus != 'verified'
-            || (data().lastVerifiedAt is timestamp && data().verifiedBy == request.auth.uid))
-        && isNow(data().updatedAt);
-      allow delete: if isAdmin();
+      // Writes go through the audited admin backend (adminAction).
+      allow write: if false;
     }
 
     match /emergencyServices/{serviceId} {
       allow read: if resource.data.verificationStatus == 'verified' || isAdmin();
-      allow create, update: if isAdmin()
-        && hasOnlyKeys(['name', 'phone', 'category', 'city', 'verificationStatus',
-                        'lastVerifiedAt', 'verifiedBy', 'sourceNote', 'sortOrder', 'updatedAt'])
-        && isNonEmptyString(data().name, 200)
-        && isNonEmptyString(data().phone, 30)
-        && data().category in ['police', 'ambulance', 'fire', 'rescue', 'women_helpline',
-                               'child_helpline', 'other']
-        && data().verificationStatus in ['pending', 'verified', 'rejected']
-        && (data().verificationStatus != 'verified'
-            || (data().lastVerifiedAt is timestamp && data().verifiedBy == request.auth.uid))
-        && isNow(data().updatedAt);
-      allow delete: if isAdmin();
+      // Writes go through the audited admin backend (adminAction).
+      allow write: if false;
     }
 
     // ---------------------------------------------------------------------
@@ -575,12 +560,8 @@ service cloud.firestore {
         && data().consentToContact is bool
         && isNow(data().updatedAt);
 
-      allow update: if isAdmin()
-        && changesOnly(['verificationStatus', 'updatedAt'])
-        && data().verificationStatus in ['pending', 'verified', 'rejected', 'suspended']
-        && isNow(data().updatedAt);
-
-      allow delete: if isOwner(donorUid) || isAdmin();
+      // Verification changes go through the audited admin backend.
+      allow delete: if isOwner(donorUid);
     }
 
     match /bloodRequests/{requestId} {
@@ -608,13 +589,16 @@ service cloud.firestore {
         && data().status == 'cancelled'
         && isNow(data().updatedAt);
 
-      allow update: if isAdmin()
-        && changesOnly(['status', 'updatedAt', 'moderatedBy', 'moderationNote'])
-        && data().status in ['pending_verification', 'approved', 'rejected', 'fulfilled', 'expired']
-        && data().moderatedBy == request.auth.uid
-        && isNow(data().updatedAt);
+      // Moderation goes through the audited admin backend.
 
       allow delete: if false;
+    }
+
+    // Donor contact requests: created and answered through the backend. Only
+    // the donor can read them; the requester is told via notifications.
+    match /donorContactRequests/{requestId} {
+      allow read: if isSignedIn() && resource.data.donorUid == request.auth.uid;
+      allow write: if false;
     }
 
     // ---------------------------------------------------------------------
@@ -658,11 +642,11 @@ service cloud.firestore {
         && isOptionalString(data().get('details', null), 1000)
         && data().status == 'open'
         && isNow(data().createdAt);
-      allow update: if isAdmin()
-        && changesOnly(['status'])
-        && data().status in ['open', 'reviewed', 'actioned', 'dismissed'];
-      allow delete: if false;
+      allow update, delete: if false;   // reviewed through the admin backend
     }
+
+    // Server-only collections (rateLimits, sosRequests, donorMatches,
+    // _emulatorOutbox) fall through to the default deny below.
 
     // Everything else is denied.
     match /{document=**} {

@@ -50,6 +50,13 @@ describe('users', () => {
     }));
   });
 
+  test('admins cannot read or list profiles directly or change account status', async () => {
+    await seedProfile(OWNER);
+    await assertFails(adminDb(env).doc(`users/${OWNER}`).get());
+    await assertFails(adminDb(env).collection('users').get());
+    await assertFails(adminDb(env).doc(`users/${OWNER}`).update({ accountStatus: 'suspended', updatedAt: serverTime() }));
+  });
+
   test('stranger cannot read profile; accepted contact can', async () => {
     await seedProfile(OWNER);
     await assertFails(db(env, STRANGER).doc(`users/${OWNER}`).get());
@@ -162,6 +169,23 @@ describe('trusted contact invitations', () => {
     }));
   });
 
+  test('a blocked user cannot redeem the owner invite', async () => {
+    await ownerCreatesInvite();
+    await assertSucceeds(db(env, OWNER).doc(`users/${OWNER}/blocks/${CONTACT}`).set({ blockedAt: serverTime() }));
+    await assertFails(redeem(CONTACT));
+  });
+
+  test('blocks are private to the blocker', async () => {
+    await seed(env, (f) => f.doc(`users/${OWNER}/blocks/${CONTACT}`).set({ blockedAt: minutesAgo(1) }));
+    await assertFails(db(env, CONTACT).doc(`users/${OWNER}/blocks/${CONTACT}`).get());
+  });
+
+  test('server-only collections are closed to clients', async () => {
+    await assertFails(db(env, OWNER).doc(`rateLimits/${OWNER}_sosCreate`).set({ hits: [] }));
+    await assertFails(db(env, OWNER).doc('donorMatches/abc').get());
+    await assertFails(db(env, OWNER).doc('sosRequests/abc').get());
+  });
+
   test('either side can remove the relationship; strangers cannot', async () => {
     await ownerCreatesInvite();
     await redeem(CONTACT);
@@ -197,23 +221,19 @@ describe('directories', () => {
     await assertFails(db(env, null).collection('medicalFacilities').get());
   });
 
-  test('only admins can write directories', async () => {
+  test('directories are written only by the audited backend, never by clients', async () => {
     const entry = {
-      name: 'New', phone: '111', category: 'ambulance', verificationStatus: 'pending',
+      name: 'New', phone: '111', category: 'ambulance', verificationStatus: 'verified',
       sortOrder: 2, updatedAt: serverTime(),
     };
     await assertFails(db(env, STRANGER).doc('emergencyServices/s2').set(entry));
-    await assertSucceeds(adminDb(env).doc('emergencyServices/s2').set(entry));
+    await assertFails(adminDb(env).doc('emergencyServices/s2').set(entry));
+    await assertFails(adminDb(env).doc('medicalFacilities/verified').update({ verificationStatus: 'pending' }));
   });
 
-  test('admin marking as verified must record who and when', async () => {
-    await assertFails(adminDb(env).doc('emergencyServices/s3').set({
-      name: 'X', phone: '1', category: 'police', verificationStatus: 'verified', updatedAt: serverTime(),
-    }));
-    await assertSucceeds(adminDb(env).doc('emergencyServices/s3').set({
-      name: 'X', phone: '1', category: 'police', verificationStatus: 'verified',
-      lastVerifiedAt: serverTime(), verifiedBy: 'admin-uid', updatedAt: serverTime(),
-    }));
+  test('admins read pending directory entries; the public does not', async () => {
+    await assertSucceeds(adminDb(env).doc('medicalFacilities/pending').get());
+    await assertFails(db(env, null).doc('medicalFacilities/pending').get());
   });
 });
 
@@ -258,6 +278,21 @@ describe('blood donors and requests', () => {
     }));
     await assertSucceeds(db(env, STRANGER).doc('bloodRequests/r1').get());
     await assertFails(db(env, null).doc('bloodRequests/r1').get());
+  });
+
+  test('admins cannot moderate requests directly (audited backend only)', async () => {
+    await seed(env, (f) => f.doc('bloodRequests/r9').set({
+      requesterUid: OWNER, bloodGroup: 'B-', area: 'Saddar', urgency: 'urgent',
+      status: 'pending_verification', createdAt: minutesAgo(5), updatedAt: minutesAgo(5),
+    }));
+    await assertFails(adminDb(env).doc('bloodRequests/r9').update({ status: 'approved', updatedAt: serverTime() }));
+  });
+
+  test('donor contact requests are readable only by the donor', async () => {
+    await seed(env, (f) => f.doc('donorContactRequests/x').set({ donorUid: CONTACT, requesterUid: OWNER, status: 'pending' }));
+    await assertSucceeds(db(env, CONTACT).doc('donorContactRequests/x').get());
+    await assertFails(db(env, OWNER).doc('donorContactRequests/x').get());
+    await assertFails(db(env, CONTACT).doc('donorContactRequests/x').update({ status: 'accepted' }));
   });
 
   test('requester cannot approve own request', async () => {

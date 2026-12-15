@@ -63,8 +63,9 @@ describe('sosIncidents: read access', () => {
     await assertFails(db(env, OWNER).collection('sosIncidents').get());
   });
 
-  test('admin can read any incident', async () => {
-    await assertSucceeds(adminDb(env).doc('sosIncidents/inc-1').get());
+  test('admins cannot read incidents or locations directly (backend review only)', async () => {
+    await assertFails(adminDb(env).doc('sosIncidents/inc-1').get());
+    await assertFails(adminDb(env).collection('sosIncidents/inc-1/locations').get());
   });
 });
 
@@ -315,8 +316,10 @@ describe('admin claims', () => {
     await assertFails(db(env, STRANGER).doc('sosIncidents/inc-1').get());
   });
 
-  test('custom claim admin can read incidents; admin uid without claim cannot', async () => {
-    await assertSucceeds(adminDb(env).doc('sosIncidents/inc-1').get());
-    await assertFails(db(env, ADMIN).doc('sosIncidents/inc-1').get());
+  test('admin claim grants directory reads but not incident data', async () => {
+    await seed(env, (f) => f.doc('medicalFacilities/p').set({ name: 'P', verificationStatus: 'pending' }));
+    await assertSucceeds(adminDb(env).doc('medicalFacilities/p').get());
+    await assertFails(db(env, ADMIN).doc('medicalFacilities/p').get());
+    await assertFails(adminDb(env).doc('sosIncidents/inc-1').get());
   });
 });
