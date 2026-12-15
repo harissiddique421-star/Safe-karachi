@@ -29,6 +29,11 @@ android {
         buildConfigField("boolean", "FIREBASE_CONFIGURED", hasFirebaseConfig.toString())
         // Use the local Firebase Emulator Suite in debug builds when true.
         buildConfigField("boolean", "USE_EMULATORS", (project.findProperty("safekarachi.useEmulators") ?: "false").toString())
+        // Free backend on Vercel, e.g. https://safe-karachi-server.vercel.app (no trailing slash).
+        // Empty means Firebase Cloud Functions. Set in gradle.properties or with -Psafekarachi.serverUrl=...
+        val serverUrl = (project.findProperty("safekarachi.serverUrl") ?: "").toString()
+        require(serverUrl.isEmpty() || serverUrl.startsWith("https://")) { "safekarachi.serverUrl must use https" }
+        buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
     }
 
     buildTypes {

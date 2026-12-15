@@ -5,8 +5,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
-import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.functions.FirebaseFunctionsException
+import pk.safekarachi.app.core.common.SafeLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -35,7 +35,7 @@ import javax.inject.Singleton
 class FirebaseSosRepository @Inject constructor(
     private val auth: FirebaseAuth,
     private val db: FirebaseFirestore,
-    private val functions: FirebaseFunctions,
+    private val backend: Backend,
 ) : SosRepository {
 
     /** Calls the trusted backend. Only a successful response means the incident exists. */
@@ -55,7 +55,7 @@ class FirebaseSosRepository @Inject constructor(
             )
         }
         return try {
-            val result = functions.getHttpsCallable("createSos") { timeout = 30; }
+            val result = backend.callable("createSos")
                 .call(payload).await()
             @Suppress("UNCHECKED_CAST")
             val data = result.data as? Map<String, Any?> ?: return SosSubmitResult.Rejected("empty_response")
@@ -122,7 +122,20 @@ class FirebaseSosRepository @Inject constructor(
             "lastLocation" to null,
             "locationAvailable" to false,
         )).await()
+        // Tells recipients it is over. If this call fails, the server's
+        // scheduled sweep finishes it later; closing itself already succeeded.
+        notifyBestEffort("notifySosClosed", incidentId)
         Unit
+    }
+
+    private suspend fun notifyBestEffort(name: String, incidentId: String) {
+        try {
+            backend.callable(name, timeoutSeconds = 15).call(mapOf("incidentId" to incidentId)).await()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w("SosRepository", "$name failed: ${e.javaClass.simpleName}")
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -176,6 +189,7 @@ class FirebaseSosRepository @Inject constructor(
         )
         if (current.getTimestamp("seenAt") == null) update["seenAt"] = FieldValue.serverTimestamp()
         ref.update(update).await()
+        notifyBestEffort("notifySosResponse", incidentId)
         Unit
     }
 

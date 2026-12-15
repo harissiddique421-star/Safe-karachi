@@ -9,7 +9,6 @@ import com.google.firebase.auth.UserProfileChangeRequest
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -126,7 +125,7 @@ class FirebaseAuthRepository @Inject constructor(
 class FirestoreProfileRepository @Inject constructor(
     private val auth: FirebaseAuth,
     private val db: FirebaseFirestore,
-    private val functions: FirebaseFunctions,
+    private val backend: Backend,
     private val pendingSos: PendingSosDao,
 ) : ProfileRepository {
 
@@ -183,13 +182,13 @@ class FirestoreProfileRepository @Inject constructor(
     }
 
     override suspend fun requestAccountDeletion(): Outcome<Unit> = outcome {
-        functions.getHttpsCallable("deleteMyAccount").call().await()
+        backend.callable("deleteMyAccount").call().await()
         pendingSos.clearAll()
         auth.signOut()
     }
 
     override suspend fun requestDataExport(): Outcome<String> = outcome {
-        val result = functions.getHttpsCallable("exportMyData").call().await()
+        val result = backend.callable("exportMyData").call().await()
         @Suppress("UNCHECKED_CAST")
         JSONObject(result.data as Map<String, Any?>).toString(2)
     }

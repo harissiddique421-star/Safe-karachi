@@ -5,7 +5,7 @@
 3. **No emergency dispatch.** SAFE KARACHI never contacts police, rescue or ambulance services. It only opens the dialer for the user.
 4. **Emergency numbers unverified.** See the verification report. Built-in fallback numbers (15, 1122) are labelled "not verified".
 5. **App screens in English only.** Alert notifications have English, Urdu and Roman Urdu templates; the Urdu text needs review by a native speaker.
-6. **Backend needs Blaze billing** to deploy Cloud Functions.
+6. **Backend hosting.** Firebase Cloud Functions need Blaze billing. The free alternative is the Vercel server ([free-hosting-vercel.md](free-hosting-vercel.md)); on it, journey escalation needs an external free scheduler to run every 5 minutes, and Vercel Hobby is for non-commercial use.
 7. **Journey list query** (contacts listing journeys shared with them) checks only membership in `sharingContactIds`; reading a single journey also re-checks the trust link. A removed contact could see journey titles in a list until the owner's next journey.
 8. **Donor-side response screen** is not in the Android app yet. The backend callable `answerDonorRequest` exists and is tested, but donors cannot yet accept or decline contact requests in the app.
 9. **No end-to-end encryption** of locations; Firebase encrypts in transit and at rest.

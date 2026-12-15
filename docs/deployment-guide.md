@@ -13,7 +13,9 @@
 5. Add a **Web app** for the admin dashboard and copy its config into `admin-dashboard/.env.local` (see `.env.example`).
 6. Copy `.firebaserc.example` to `.firebaserc` and set your project ID.
 
-## 2. Billing (important)
+> **No card? Use the free setup in [free-hosting-vercel.md](free-hosting-vercel.md)** instead of steps 2 and 3.
+
+## 2. Billing (Blaze path)
 Cloud Functions deployment requires the **Blaze (pay as you go)** plan. Blaze
 includes a monthly no-cost quota that a small pilot is expected to stay within,
 but you must add a billing account. Set a **budget alert** (for example

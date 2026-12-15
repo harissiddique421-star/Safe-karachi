@@ -6,7 +6,7 @@ Run on 2026-12-15 in the development container with firebase-tools 15.40.0
 | Suite | Command | Result |
 |---|---|---|
 | Firestore rules | `cd firebase-tests && npm test` | 90 passed, 0 failed |
-| Cloud Functions | `cd functions && npm test` | 30 passed, 0 failed |
+| Cloud Functions | `cd functions && npm test` | 37 passed, 0 failed (includes the Vercel HTTP layer) |
 | Kotlin domain (SOS engine, countdown, invites, journeys) | `./gradlew :core:domain:test` (run via a scratch Gradle 8.14 build because Google Maven is blocked here) | 30 passed, 0 failed |
 | Admin dashboard permission logic | `cd admin-dashboard && npm test` | 3 passed, 0 failed |
 | Android app unit and UI tests | `./gradlew :app:testDebugUnitTest :app:connectedDebugAndroidTest` | **Not run**: the Android SDK and Google Maven are not reachable from this container |
@@ -27,5 +27,5 @@ rules tests fail, then the original rule was restored.
 | Rate limit on SOS | functions test | Pass |
 | Donor search hides identity | functions test | Pass |
 | Account deletion removes data | functions test | Pass |
-| Account deletion needs a recent sign-in | check in `functions/src/index.ts` (`deleteMyAccount`) | **Not covered by a test yet** |
+| Account deletion needs a recent sign-in | HTTP layer test (Vercel path); Cloud Functions path is code-checked only | Pass |
 | Admin cannot change own role or status | functions test | Pass |

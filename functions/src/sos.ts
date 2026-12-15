@@ -104,6 +104,8 @@ export async function createSosIncident(
     ownerDisplayName: userSnap.get('displayName') ?? '',
     incidentType: type,
     status: 'active',
+    // Set to true once closing side effects (notify recipients, retention) ran.
+    closeProcessed: false,
     createdAt: FieldValue.serverTimestamp(),
     // updatedAt is backdated so the owner's first location update is not rate limited.
     updatedAt: Timestamp.fromMillis(nowMs - 10_000),
@@ -248,6 +250,15 @@ export async function onIncidentClosed(
   before: Record<string, unknown>, after: Record<string, unknown>,
 ): Promise<void> {
   if (before.status !== 'active' || (after.status !== 'resolved' && after.status !== 'cancelled')) return;
+  // Claim once, so a trigger, an app call and the daily sweep never double-notify.
+  const incidentDoc = db.doc(`sosIncidents/${incidentId}`);
+  const claimed = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(incidentDoc);
+    if (!snap.exists || snap.get('closeProcessed') === true) return false;
+    tx.update(incidentDoc, { closeProcessed: true });
+    return true;
+  });
+  if (!claimed) return;
   const recipients = await db.collection(`sosIncidents/${incidentId}/recipients`).get();
   const batch = db.batch();
   for (const r of recipients.docs) {
@@ -271,4 +282,60 @@ export async function onIncidentClosed(
     await sendToUser(db, messenger, r.id, key, { type: 'sos_closed', incidentId }, { collapseKey: `sos_${incidentId}` });
   }
   await audit(db, { action: `sos.${after.status}`, actorUid: String(after.ownerUid), targetPath: `sosIncidents/${incidentId}` });
+}
+
+// --- Entry points for hosts without Firestore triggers (for example Vercel) ---
+
+/** Sends every still-queued recipient of an incident. Safe to call repeatedly. */
+export async function fanOutQueued(db: Firestore, messenger: Messenger, incidentId: string): Promise<number> {
+  const queued = await db.collection(`sosIncidents/${incidentId}/recipients`).where('deliveryStatus', '==', 'queued').get();
+  await Promise.all(queued.docs.map((r) => fanOutToRecipient(db, messenger, incidentId, r.id)));
+  return queued.size;
+}
+
+/**
+ * Called by a recipient right after they respond. Only the recipient can
+ * trigger it, and each response is announced once.
+ */
+export async function notifyResponse(db: Firestore, messenger: Messenger, uid: string, incidentId: unknown): Promise<{ notified: boolean }> {
+  if (typeof incidentId !== 'string' || incidentId.length > 128) throw new ApiError('invalid-argument', 'invalid incident');
+  const ref = db.doc(`sosIncidents/${incidentId}/recipients/${uid}`);
+  const claim = await db.runTransaction(async (tx) => {
+    const r = await tx.get(ref);
+    if (!r.exists) return null;
+    const status = r.get('responseStatus');
+    const previous = r.get('responseNotifiedStatus') ?? 'pending';
+    if (status === previous) return null;
+    tx.update(ref, { responseNotifiedStatus: status });
+    return { before: { responseStatus: previous }, after: r.data() ?? {} };
+  });
+  if (!claim) return { notified: false };
+  await onRecipientResponded(db, messenger, incidentId, uid, claim.before, claim.after);
+  return { notified: true };
+}
+
+/** Called by the owner right after closing an incident. */
+export async function notifyClosed(db: Firestore, messenger: Messenger, uid: string, incidentId: unknown): Promise<{ processed: boolean }> {
+  if (typeof incidentId !== 'string' || incidentId.length > 128) throw new ApiError('invalid-argument', 'invalid incident');
+  const snap = await db.doc(`sosIncidents/${incidentId}`).get();
+  if (!snap.exists || snap.get('ownerUid') !== uid) throw new ApiError('not-found', 'incident not found');
+  if (snap.get('status') === 'active' || snap.get('closeProcessed') === true) return { processed: false };
+  await onIncidentClosed(db, messenger, incidentId, { status: 'active' }, snap.data() ?? {});
+  return { processed: true };
+}
+
+/** Safety net for the scheduled job: finishes closings and sends any SOS left queued. */
+export async function sweepIncidents(db: Firestore, messenger: Messenger, nowMs = Date.now()) {
+  const result = { closed: 0, resent: 0 };
+  for (const status of ['resolved', 'cancelled']) {
+    const closed = await db.collection('sosIncidents').where('closeProcessed', '==', false).where('status', '==', status).limit(100).get();
+    for (const d of closed.docs) {
+      await onIncidentClosed(db, messenger, d.id, { status: 'active' }, d.data());
+      result.closed++;
+    }
+  }
+  const active = await db.collection('sosIncidents').where('status', '==', 'active')
+    .where('createdAt', '>=', Timestamp.fromMillis(nowMs - 6 * 3600_000)).limit(100).get();
+  for (const d of active.docs) result.resent += await fanOutQueued(db, messenger, d.id);
+  return result;
 }
