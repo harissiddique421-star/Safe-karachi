@@ -47,7 +47,7 @@ class FirestoreFamilyRepository @Inject constructor(
                     acceptedAt = it.getTimestamp("acceptedAt").toInstant(),
                 )
             }
-        }
+        }.catch { logListenerError("myContacts", it); emit(emptyList()) }
 
     override fun observePeopleITrustFor(uid: String): Flow<List<ProtectedPerson>> =
         db.collectionGroup("trustedContacts").whereEqualTo("contactUserId", uid).observe().map { q ->
@@ -56,7 +56,7 @@ class FirestoreFamilyRepository @Inject constructor(
                 val name = runCatching { db.document("users/$ownerUid").get().await().getString("displayName") }.getOrNull()
                 ProtectedPerson(ownerUid, name ?: "Trusted person", Relationship.fromWire(doc.getString("relationship")))
             }
-        }
+        }.catch { logListenerError("peopleITrustFor", it); emit(emptyList()) }
 
     override suspend fun createInvite(relationship: Relationship): Outcome<Invite> = outcome {
         val uid = me()
