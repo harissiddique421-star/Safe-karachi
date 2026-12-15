@@ -141,7 +141,7 @@ class FirestoreProfileRepository @Inject constructor(
                     accountStatus = it.getString("accountStatus") ?: "active",
                 )
             }
-        }
+        }.catch { logListenerError("profile", it); emit(null) }
 
     override suspend fun updateProfile(profile: UserProfile): Outcome<Unit> = outcome {
         db.document("users/${profile.uid}").update(

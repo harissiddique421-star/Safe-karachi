@@ -1,10 +1,12 @@
 package pk.safekarachi.app.core.designsystem
 
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -68,5 +70,9 @@ private val AppShapes = Shapes(
 
 @Composable
 fun SafeKarachiTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = ColorScheme, typography = AppTypography, shapes = AppShapes, content = content)
+    MaterialTheme(colorScheme = ColorScheme, typography = AppTypography, shapes = AppShapes) {
+        // Without this, Text outside a Surface uses Material's default black
+        // content colour, which is unreadable on the navy background.
+        CompositionLocalProvider(LocalContentColor provides ColorScheme.onBackground, content = content)
+    }
 }

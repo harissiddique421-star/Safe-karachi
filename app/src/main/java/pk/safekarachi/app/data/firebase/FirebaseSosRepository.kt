@@ -96,6 +96,7 @@ class FirebaseSosRepository @Inject constructor(
         db.collection("sosIncidents").whereEqualTo("ownerUid", uid)
             .orderBy("createdAt", Query.Direction.DESCENDING).limit(50)
             .observe().map { q -> q.documents.map { it.toIncident() } }
+            .catch { logListenerError("incidentHistory", it); emit(emptyList()) }
 
     override suspend fun updateLocation(incidentId: String, fix: LocationFix): Outcome<Unit> = outcome {
         val ref = db.document("sosIncidents/$incidentId")

@@ -11,6 +11,7 @@ import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import pk.safekarachi.app.core.common.SafeLog
 import pk.safekarachi.domain.model.LocationFix
 import pk.safekarachi.domain.util.AppError
 import pk.safekarachi.domain.util.Outcome
@@ -29,6 +30,17 @@ fun Query.observe(): Flow<QuerySnapshot> = callbackFlow {
         if (error != null) close(error) else if (snap != null) trySend(snap)
     }
     awaitClose { reg.remove() }
+}
+
+/**
+ * Logs a failed Firestore listener. Every observe flow must end in a catch that
+ * calls this and emits a safe fallback: an uncaught listener error (for example
+ * PERMISSION_DENIED before the security rules are deployed, or FAILED_PRECONDITION
+ * when an index is missing) would otherwise crash the app from viewModelScope.
+ */
+fun logListenerError(what: String, error: Throwable) {
+    val code = (error as? FirebaseFirestoreException)?.code?.name ?: error.javaClass.simpleName
+    SafeLog.w("Firestore", "Listener for $what failed: $code", error)
 }
 
 fun Timestamp?.toInstant(): Instant? = this?.let { Instant.ofEpochSecond(it.seconds, it.nanoseconds.toLong()) }
